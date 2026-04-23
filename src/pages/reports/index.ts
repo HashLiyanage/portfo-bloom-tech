@@ -1,0 +1,11 @@
+export { default as Reports } from "./home";
+export { default as CollisionReport } from "./collision-report";
+export { default as DriverPerformanceReport } from "./driver-performance-report";
+export { default as ForkliftBreakdownReport } from "./fleet-breakdown-report";
+export { default as ForkliftMaintenanceReport } from "./fleet-maintenance-report";
+export { default as ForkliftUtilizationReport } from "./fleet-utilization-report";
+export { default as HistoryReport } from "./history-report";
+export { default as IdlingReport } from "./idling-report";
+export { default as IgnitionReport } from "./ignition-report";
+export { default as OverSpeedingReport } from "./over-speeding-report";
+export { default as VehicleChecklistReport } from "./vehicle-checklist";

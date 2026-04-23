@@ -1,0 +1,4 @@
+.gm-style .gmnoprint > div {
+  transform: scale(1.5);
+  transform-origin: top left;
+}

@@ -1,0 +1,180 @@
+name: Deploy Frontend to EC2
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '**'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch: # Allows manual triggering for testing
+
+jobs:
+  deploy:
+    name: Deploy Frontend to EC2
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Fetch .env from server
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          FRONTEND_PATH: ${{ secrets.EC2_FRONTEND_PATH }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H ${EC2_HOST} >> ~/.ssh/known_hosts
+          
+          # Verify key format
+          if ! head -1 ~/.ssh/deploy_key | grep -q "BEGIN"; then
+            echo "ERROR: SSH key format invalid"
+            exit 1
+          fi
+          
+          echo "Fetching .env file from server..."
+          if ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${EC2_USER}@${EC2_HOST} "test -f ${FRONTEND_PATH}/.env"; then
+            scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${EC2_USER}@${EC2_HOST}:${FRONTEND_PATH}/.env .env || {
+              echo "Warning: Failed to fetch .env file. Will use defaults or GitHub secrets."
+            }
+          else
+            echo "Warning: .env file not found on server. Creating default .env file..."
+            echo "VITE_BASE_URL=https://api.ebasel.xyz" > .env
+          fi
+          
+          # Display .env contents (masking sensitive values)
+          if [ -f .env ]; then
+            echo ".env file contents (masked):"
+            sed 's/=.*/=***/' .env || true
+          fi
+
+      - name: Build frontend
+        run: npm run build
+        env:
+          NODE_ENV: production
+
+      - name: Deploy to EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          FRONTEND_PATH: ${{ secrets.EC2_FRONTEND_PATH }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${EC2_USER}@${EC2_HOST} << ENDSSH
+            set -e
+            echo "Starting frontend deployment..."
+            echo "FRONTEND_PATH: ${FRONTEND_PATH}"
+            echo "Current directory: $(pwd)"
+            echo "User: $(whoami)"
+            
+            # Create frontend directory if it doesn't exist
+            if [ ! -d "${FRONTEND_PATH}" ]; then
+              echo "Creating frontend directory: ${FRONTEND_PATH}"
+              mkdir -p "${FRONTEND_PATH}"
+            fi
+            
+            # Navigate to frontend directory
+            cd "${FRONTEND_PATH}" || {
+              echo "ERROR: Failed to change to directory ${FRONTEND_PATH}"
+              exit 1
+            }
+            
+            echo "Current directory after cd: $(pwd)"
+            
+            # Backup existing dist folder if it exists
+            if [ -d "dist" ]; then
+              echo "Backing up existing dist folder..."
+              rm -rf dist.backup
+              mv dist dist.backup
+            fi
+            
+            # Create dist directory
+            mkdir -p dist
+            
+            echo "Ready to receive build files..."
+          ENDSSH
+
+      - name: Copy build files to EC2
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          FRONTEND_PATH: ${{ secrets.EC2_FRONTEND_PATH }}
+        run: |
+          echo "Copying build files to EC2..."
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no -r dist/* ${EC2_USER}@${EC2_HOST}:${FRONTEND_PATH}/dist/
+
+      - name: Finalize deployment
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          FRONTEND_PATH: ${{ secrets.EC2_FRONTEND_PATH }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no ${EC2_USER}@${EC2_HOST} << ENDSSH
+            set -e
+            echo "Finalizing deployment..."
+            
+            cd "${FRONTEND_PATH}"
+            
+            # Verify dist folder exists and has files
+            if [ ! -d "dist" ] || [ -z "$(ls -A dist)" ]; then
+              echo "ERROR: dist folder is empty or doesn't exist!"
+              exit 1
+            fi
+            
+            echo "Build files deployed successfully!"
+            echo "Dist folder contents:"
+            ls -la dist/ | head -10
+            
+            # Set proper permissions
+            sudo chown -R deploy:www-data dist
+            sudo chmod -R 755 dist
+            
+            # Ensure .env file exists (preserve it if it was created during deployment)
+            if [ ! -f .env ]; then
+              echo "Creating default .env file on server..."
+              echo "VITE_BASE_URL=https://api.ebasel.xyz" > .env
+              chmod 644 .env
+            else
+              echo ".env file already exists on server (preserved)"
+            fi
+            
+            # Remove backup if deployment successful
+            if [ -d "dist.backup" ]; then
+              echo "Removing old backup..."
+              rm -rf dist.backup
+            fi
+            
+            # Reload Nginx to serve new files
+            echo "Reloading Nginx..."
+            sudo nginx -t && sudo systemctl reload nginx || {
+              echo "Warning: Nginx reload failed, but deployment completed"
+            }
+            
+            # Health check - verify frontend is accessible
+            echo "Performing health check..."
+            sleep 2
+            if curl -f https://ebasel.xyz > /dev/null 2>&1 || curl -f http://localhost > /dev/null 2>&1; then
+              echo "Frontend deployment successful! Site is accessible."
+            else
+              echo "Warning: Frontend health check failed. Please verify Nginx configuration."
+            fi
+            
+            echo "Frontend deployment completed!"
+          ENDSSH
+
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f ~/.ssh/deploy_key

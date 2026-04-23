@@ -1,0 +1,17 @@
+{
+  "folders": [
+    {
+      "path": ".",
+    },
+    {
+      "path": "../truck_bakend-main",
+    },
+    {
+      "path": "E:/Fiver/babar/haulage-mobile/haulageapp",
+    },
+  ],
+  "settings": {
+    "typescript.validate.enable": false,
+    "javascript.validate.enable": false,
+  },
+}
